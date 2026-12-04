@@ -34,7 +34,9 @@ export function buildSalesFacts(salesOrders, historicalSales, customers) {
   (salesOrders || []).forEach((o) => {
     if (o.fulfillmentStage === "cancelled") return;
     const cust = custOf(o.customer);
-    const ordered = (o.lines || []).reduce((s, l) => s + l.qty * (l.price || 0), 0);
+    // Net of any invoice discount (e.g. prebook) -- line prices are standard
+    const net = 1 - (Number(o.invoiceDiscountPct) || 0);
+    const ordered = (o.lines || []).reduce((s, l) => s + l.qty * (l.price || 0), 0) * net;
     const shipped = o.fulfillmentStage === "shipped";
     facts.push({
       source: "live",
@@ -45,7 +47,7 @@ export function buildSalesFacts(salesOrders, historicalSales, customers) {
       ordered,
       shipDate: shipped ? (o.shipment && o.shipment.shipDate) || o.date || "" : "",
       invoiced: shipped
-        ? (o.lines || []).reduce((s, l) => s + filledQty(l) * (l.price || 0), 0)
+        ? (o.lines || []).reduce((s, l) => s + filledQty(l) * (l.price || 0), 0) * net
         : null,
       preorder: o.type === "preorder",
     });

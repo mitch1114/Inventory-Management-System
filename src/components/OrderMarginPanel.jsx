@@ -32,6 +32,7 @@ export default function OrderMarginPanel({ order, products }) {
         </span>
       </div>
       {row(`Merchandise${shipped ? " (shipped units)" : ""}`, fmt(m.merch))}
+      {m.discount > 0 && row(`${order.invoiceDiscountNote || "Invoice discount"} (${(m.discountPct * 100).toFixed(1)}%)`, `-${fmt(m.discount)}`)}
       {m.freightBilled > 0 && row("Freight billed to customer", fmt(m.freightBilled))}
       {row("Landed cost of goods", `-${fmt(m.cogs)}`)}
       {row("FET (excise tax)", `-${fmt(m.fet)}`)}

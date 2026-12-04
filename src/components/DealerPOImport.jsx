@@ -1,5 +1,6 @@
 import { useState, useRef, useMemo } from "react";
 import * as XLSX from "xlsx";
+import { suggestPrebookPct } from "../lib/orderDiscount.js";
 import { LOCKING, COL_ALIASES, CHANNELS, MIDSTATES_BILL_TO } from "../lib/constants";
 import { computeInventory } from "../lib/inventory";
 import { uid, fmt, fmtNum, fmtDate, nowIso, todayIso, toCSV, dlCSV, parseCSV, detectCol, findHeaderRow, nextSoNumber } from "../lib/utils";
@@ -128,6 +129,9 @@ export default function DealerPOImport({ data, setData, onClose }) {
   const [requestedShipDate, setRequestedShipDate] = useState("");
   const [specialInstructions, setSpecialInstructions] = useState("");
   const [showOrder, setShowOrder] = useState(false); // show-order pricing discount
+  // Prebook discount % for pre-orders ("" = use the suggested tier). Applied on
+  // the invoice -- line prices stay standard.
+  const [prebookPct, setPrebookPct] = useState("");
   const fileRef = useRef();
 
   const computedProds = useMemo(
@@ -526,9 +530,14 @@ export default function DealerPOImport({ data, setData, onClose }) {
       shipment: {},
       notes: dealerInfo.notes || "",
       ...(showOrder ? { showOrder: true } : {}),
+      ...(isPreorder && effectivePrebookPct != null
+        ? { invoiceDiscountPct: effectivePrebookPct, invoiceDiscountNote: "Prebook discount" }
+        : {}),
     };
 
-    const kindLabel = isPreorder ? " as PRE-ORDER" : "";
+    const kindLabel = isPreorder
+      ? ` as PRE-ORDER${effectivePrebookPct != null ? ` (${Math.round(effectivePrebookPct * 1000) / 10}% prebook discount on invoice)` : " (prebook discount not set)"}`
+      : "";
     const showLabel = showOrder ? " * SHOW ORDER pricing" : "";
     const desc = parsedMeta
       ? `Imported PO ${dealerInfo.poRef || "?"} from ${canonicalCustomer}${kindLabel} -- ${validLines.length} lines * ${fmtNum(totalUnits)} units * ${fmt(totalCost)} ${parsedMeta.fileType} cost${parsedMeta.buyerName ? " * Buyer: " + parsedMeta.buyerName : ""}${showLabel}`
@@ -630,6 +639,7 @@ export default function DealerPOImport({ data, setData, onClose }) {
     setRequestedShipDate("");
     setSpecialInstructions("");
     setShowOrder(false);
+    setPrebookPct("");
     setImportMode("");
     setAutoMapped(false);
   };
@@ -643,6 +653,13 @@ export default function DealerPOImport({ data, setData, onClose }) {
   const totalUnits = matchedLines.reduce((s, l) => s + l.qty, 0);
   const totalCost = matchedLines.reduce((s, l) => s + l.qty * (l.cost || 0), 0);
   const orderValue = matchedLines.reduce((s, l) => s + l.qty * linePrice(l), 0);
+  // Prebook discount: typed value, else the program tier for this order size
+  // (dealer / distributor only -- other channels have account programs)
+  const suggestedPrebook = suggestPrebookPct(channel, orderValue);
+  const effectivePrebookPct =
+    prebookPct !== "" && !isNaN(+prebookPct)
+      ? Math.max(0, +prebookPct) / 100
+      : suggestedPrebook;
 
   // ===========================================================================
   // RENDER
@@ -1655,6 +1672,28 @@ export default function DealerPOImport({ data, setData, onClose }) {
             >
               <strong>Pre-order:</strong> no stock is reserved now. All units go to backorder and
               auto-fill as inventory is received via Purchase Orders.
+              <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+                <strong style={{ color: "#4C1D95" }}>Prebook discount</strong>
+                <input
+                  type="number"
+                  min="0"
+                  max="50"
+                  step="0.5"
+                  value={prebookPct !== "" ? prebookPct : suggestedPrebook != null ? String(Math.round(suggestedPrebook * 1000) / 10) : ""}
+                  onChange={(e) => setPrebookPct(e.target.value)}
+                  placeholder="%"
+                  style={{ ...IS, width: 80, padding: "4px 8px" }}
+                />
+                <span>%</span>
+                <span style={{ color: "#6D28D9" }}>
+                  {suggestedPrebook != null
+                    ? `Suggested ${Math.round(suggestedPrebook * 1000) / 10}% for a ${fmt(orderValue)} ${channel} order (${channel === "distributor" ? "3% at $5k, 5% at $10k, 7% at $25k" : "5% at $1k, 7% at $2.5k, 10% at $5k"}). Use the customer's full seasonal commitment if it's higher.`
+                    : "No standard prebook tier for this channel -- enter the account's program discount, or leave blank to flag it for review."}
+                </span>
+              </div>
+              <div style={{ marginTop: 6, color: "#6D28D9" }}>
+                Line prices stay standard; the discount is called out on the order and in the invoicing email.
+              </div>
             </div>
           )}
 

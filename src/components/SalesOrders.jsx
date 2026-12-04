@@ -5,12 +5,13 @@ import { isHeldPreorder } from "../lib/preorderRelease.js";
 import BackorderPolicyPicker from "./BackorderPolicyPicker";
 import { uid, fmt, fmtNum, fmtDate, nowIso, todayIso, toCSV, dlCSV } from "../lib/utils";
 import { isQboConnected, fetchInvoices, createInvoiceForOrder } from "../lib/qbo";
-import { pushOrder } from "../lib/shipstation";
+import { pushOutcomePatch, pushOrder } from "../lib/shipstation";
 import { sendShippedEmail, sendStageNotifications, notifyAuditEntry } from "../lib/notify";
 import { billableFreight, freightThreshold } from "../lib/freight";
 import { orderMargin, marginColor } from "../lib/orderMargin";
 import OrderMarginPanel from "./OrderMarginPanel";
 import ShipmentEditModal from "./ShipmentEditModal";
+import InvoiceDiscountCallout, { InvoiceDiscountTag } from "./InvoiceDiscountCallout";
 import { matchCustomer } from "../lib/historyImport";
 import { Badge, Modal, Field, Table, TR, TD, IS, SS, BP, BS, BD, BAq, BG } from "./ui";
 import DealerPOImport from "./DealerPOImport";
@@ -88,7 +89,11 @@ function printQboInvoices(orders, prodMap, customers) {
         0,
       );
       const billable = billableFreight(o);
-      const total = merch + billable;
+      // Program discount (e.g. prebook) -- line prices are standard pricing
+      const discPct = Number(o.invoiceDiscountPct) || 0;
+      const discAmt = Math.round(merch * discPct * 100) / 100;
+      const discLabel = `${o.invoiceDiscountNote || (o.type === "preorder" ? "Prebook discount" : "Discount")} (${Math.round(discPct * 1000) / 10}%)`;
+      const total = merch - discAmt + billable;
       return `<div class="invoice">
         <div class="head">
           <div>
@@ -114,13 +119,17 @@ function printQboInvoices(orders, prodMap, customers) {
           <thead><tr><th>SKU</th><th>Description</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead>
           <tbody>
             ${rows}
+            ${discAmt > 0 ? `<tr><td class="mono">Discount</td><td>${esc(discLabel)}</td><td class="num">1</td><td class="num">-$${discAmt.toFixed(2)}</td><td class="num">-$${discAmt.toFixed(2)}</td></tr>` : ""}
             ${billable > 0 ? `<tr><td class="mono">Shipping</td><td>Freight / shipping charges</td><td class="num">1</td><td class="num">$${billable.toFixed(2)}</td><td class="num">$${billable.toFixed(2)}</td></tr>` : ""}
           </tbody>
         </table>
         <div class="totals">
-          ${billable > 0 ? `<div>Merchandise: $${merch.toFixed(2)}</div><div>Shipping: $${billable.toFixed(2)}</div>` : ""}
+          ${billable > 0 || discAmt > 0 ? `<div>Merchandise: $${merch.toFixed(2)}</div>` : ""}
+          ${discAmt > 0 ? `<div>${esc(discLabel)}: -$${discAmt.toFixed(2)}</div>` : ""}
+          ${billable > 0 ? `<div>Shipping: $${billable.toFixed(2)}</div>` : ""}
           <div class="grand">Total: $${total.toFixed(2)}</div>
         </div>
+        ${o.showOrder ? `<div class="note">Show order pricing applied to line prices.</div>` : ""}
         ${
           o.shipment && o.shipment.shippingCost > 0 && billable === 0
             ? `<div class="note">Shipping ($${o.shipment.shippingCost.toFixed(2)}) paid by ACC -- order over the freight threshold. Not billed.</div>`
@@ -178,6 +187,7 @@ function OrderDrawer({ order, data, setData, onClose, onEdit }) {
   const [editShipment, setEditShipment] = useState(false);
   const [boPolicy, setBoPolicy] = useState("kill"); // what to do with backorders at ship time
   const [autoStatus, setAutoStatus] = useState(""); // ShipStation / QBO automation status message
+  const [pushing, setPushing] = useState(false);
   const [shipForm, setShipForm] = useState({
     carrier: "",
     trackingNum: "",
@@ -236,6 +246,58 @@ function OrderDrawer({ order, data, setData, onClose, onEdit }) {
     setTimeout(() => setAutoStatus(""), 6000);
   };
 
+  // Push to ShipStation and record the outcome on the order (a failure's
+  // reason stays visible in this drawer and on the board card until a push
+  // succeeds). Used by the stage automation and the drawer's Push now button.
+  const pushToShipStation = (orderToPush) => {
+    setPushing(true);
+    pushOrder(orderToPush, data.products, data.customers)
+      .then((result) => {
+        if (result.success) {
+          showAutoStatus(`Pushed ${order.orderNum} to ShipStation`);
+          setData((d) => ({
+            ...d,
+            salesOrders: d.salesOrders.map((so) =>
+              so.id === order.id ? { ...so, ...pushOutcomePatch(result) } : so,
+            ),
+            auditLog: [
+              ...(d.auditLog || []),
+              {
+                id: uid(),
+                ts: nowIso(),
+                type: "shipstation-push",
+                entity: order.orderNum,
+                description: `Pushed ${order.orderNum} to ShipStation (ID: ${result.shipstationOrderId})`,
+              },
+            ],
+          }));
+        } else {
+          // Surface the full reason and audit-log it -- a swallowed push
+          // failure leaves the order missing from ShipStation silently.
+          const why = `${result.error || "Unknown error"}${result.detail ? ` -- ${result.detail}` : ""}`;
+          showAutoStatus(`ShipStation push failed: ${why}`);
+          setData((d) => ({
+            ...d,
+            salesOrders: d.salesOrders.map((so) =>
+              so.id === order.id ? { ...so, ...pushOutcomePatch(result, why) } : so,
+            ),
+            auditLog: [
+              ...(d.auditLog || []),
+              {
+                id: uid(),
+                ts: nowIso(),
+                type: "shipstation-push",
+                entity: order.orderNum,
+                description: `FAILED to push ${order.orderNum} to ShipStation: ${why}`,
+              },
+            ],
+          }));
+        }
+      })
+      .catch((err) => showAutoStatus(`ShipStation push failed: ${err.message}`))
+      .finally(() => setPushing(false));
+  };
+
   // Same stage automation as PipelineView: push to ShipStation when the
   // order reaches "picked" (fallback at "booked" for orders not yet pushed) and
   // auto-create a QBO invoice. Fire-and-forget -- never blocks the advance.
@@ -256,49 +318,7 @@ function OrderDrawer({ order, data, setData, onClose, onEdit }) {
     }
 
     if ((stage === "picked" || stage === "booked") && !order.shipstationOrderId) {
-      pushOrder(advancedOrder, data.products, data.customers)
-        .then((result) => {
-          if (result.success) {
-            showAutoStatus(`Pushed ${order.orderNum} to ShipStation`);
-            setData((d) => ({
-              ...d,
-              salesOrders: d.salesOrders.map((so) =>
-                so.id === order.id
-                  ? { ...so, shipstationOrderId: result.shipstationOrderId, ssOrderNumber: result.orderNumber }
-                  : so,
-              ),
-              auditLog: [
-                ...(d.auditLog || []),
-                {
-                  id: uid(),
-                  ts: nowIso(),
-                  type: "shipstation-push",
-                  entity: order.orderNum,
-                  description: `Pushed ${order.orderNum} to ShipStation (ID: ${result.shipstationOrderId})`,
-                },
-              ],
-            }));
-          } else {
-            // Surface the full reason and audit-log it -- a swallowed push
-            // failure leaves the order missing from ShipStation silently.
-            const why = `${result.error || "Unknown error"}${result.detail ? ` -- ${result.detail}` : ""}`;
-            showAutoStatus(`ShipStation push failed: ${why}`);
-            setData((d) => ({
-              ...d,
-              auditLog: [
-                ...(d.auditLog || []),
-                {
-                  id: uid(),
-                  ts: nowIso(),
-                  type: "shipstation-push",
-                  entity: order.orderNum,
-                  description: `FAILED to push ${order.orderNum} to ShipStation: ${why}`,
-                },
-              ],
-            }));
-          }
-        })
-        .catch((err) => showAutoStatus(`ShipStation push failed: ${err.message}`));
+      pushToShipStation(advancedOrder);
     }
 
     if (stage === "booked" && isQboConnected() && !order.qboInvoice) {
@@ -551,6 +571,39 @@ function OrderDrawer({ order, data, setData, onClose, onEdit }) {
             {autoStatus}
           </div>
         )}
+
+        {/* Not in ShipStation: retry + the last failure reason */}
+        {(order.fulfillmentStage === "picked" || order.fulfillmentStage === "booked") && !order.shipstationOrderId && (
+          <div
+            style={{
+              background: "#FEF2F2",
+              border: "1px solid #FECACA",
+              borderRadius: 10,
+              padding: "10px 14px",
+              marginBottom: 14,
+              fontSize: 12,
+              color: "#991B1B",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+              <strong>Not in ShipStation</strong>
+              <button
+                style={{ ...BS, padding: "4px 12px", fontSize: 11 }}
+                disabled={pushing}
+                onClick={() => pushToShipStation(order)}
+              >
+                {pushing ? "Pushing..." : "Push now"}
+              </button>
+            </div>
+            {order.ssPushError && !pushing && (
+              <div style={{ marginTop: 6, lineHeight: 1.45, wordBreak: "break-word" }}>
+                Last attempt failed ({new Date(order.ssPushError.at).toLocaleString()}): {order.ssPushError.message}
+              </div>
+            )}
+          </div>
+        )}
+
+        <InvoiceDiscountCallout order={order} />
 
         {/* Order info grid */}
         <div
@@ -1235,6 +1288,7 @@ export default function SalesOrders({ data, setData }) {
           const m = orderMargin(o, prodMap);
           const ok = o.fulfillmentStage !== "cancelled" && m.complete;
           return {
+            InvoiceDiscount: m.discount > 0 ? m.discount.toFixed(2) : "",
             COGS: ok ? m.cogs.toFixed(2) : "",
             FET: ok ? m.fet.toFixed(2) : "",
             GrossProfit: ok ? m.profit.toFixed(2) : "",
@@ -1245,7 +1299,7 @@ export default function SalesOrders({ data, setData }) {
       };
     });
     const csv = toCSV(rows, [
-      "OrderNum", "Customer", "Date", "Stage", "Type", "DealerPO", "Lines", "Units", "Value", "ShippingFee", "FreightBilled", "COGS", "FET", "GrossProfit", "MarginPct", "Notes",
+      "OrderNum", "Customer", "Date", "Stage", "Type", "DealerPO", "Lines", "Units", "Value", "ShippingFee", "FreightBilled", "InvoiceDiscount", "COGS", "FET", "GrossProfit", "MarginPct", "Notes",
     ]);
     dlCSV(csv, "sales-orders.csv");
   };
@@ -1446,6 +1500,7 @@ export default function SalesOrders({ data, setData }) {
                     <Badge status={o.channel} label={channelLabel(o.channel)} />
                   )}
                   {o.showOrder && <Badge status="show-order" label="Show" />}
+                  <InvoiceDiscountTag order={o} />
                   {hasBO && <Badge status="backordered" label="BO" />}
                   {o.backorderOf && (
                     <Badge status="backordered" label={`BO of ${o.backorderOf}`} />

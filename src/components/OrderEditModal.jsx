@@ -20,6 +20,12 @@ export default function OrderEditModal({ order, data, setData, onClose }) {
     type: order.type || "standard",
     dealerPORef: order.dealerPORef || "",
     requestedShipDate: order.requestedShipDate || "",
+    // Invoice discount as a percent string ("" = none recorded)
+    discountPct:
+      order.invoiceDiscountPct != null && order.invoiceDiscountPct !== ""
+        ? String(Math.round(order.invoiceDiscountPct * 1000) / 10)
+        : "",
+    discountNote: order.invoiceDiscountNote || "",
     notes: order.notes || "",
     lines: order.lines.map((l) => ({
       ...l,
@@ -109,6 +115,16 @@ export default function OrderEditModal({ order, data, setData, onClose }) {
         };
       });
 
+    const newDiscount =
+      form.discountPct !== "" && !isNaN(+form.discountPct) ? Math.max(0, +form.discountPct) / 100 : undefined;
+    const discountNote =
+      form.discountNote.trim() || (form.type === "preorder" ? "Prebook discount" : "Discount");
+    const oldDiscount = order.invoiceDiscountPct != null && order.invoiceDiscountPct !== "" ? order.invoiceDiscountPct : undefined;
+    const discountChange =
+      oldDiscount !== newDiscount
+        ? `; invoice discount ${oldDiscount != null ? `${Math.round(oldDiscount * 1000) / 10}%` : "(none)"} -> ${newDiscount != null ? `${Math.round(newDiscount * 1000) / 10}% ${discountNote}` : "(none)"}`
+        : "";
+
     const totalUnits = lines.reduce((s, l) => s + l.qty, 0);
     const totalFilled = lines.reduce((s, l) => s + (l.qtyFilled != null ? l.qtyFilled : l.qty), 0);
     const totalBO = lines.reduce((s, l) => s + (l.qtyBackordered || 0), 0);
@@ -124,6 +140,8 @@ export default function OrderEditModal({ order, data, setData, onClose }) {
               type: form.type,
               dealerPORef: form.dealerPORef,
               requestedShipDate: form.requestedShipDate,
+              invoiceDiscountPct: newDiscount,
+              invoiceDiscountNote: newDiscount != null ? discountNote : undefined,
               notes: form.notes,
               lines,
             }
@@ -140,7 +158,7 @@ export default function OrderEditModal({ order, data, setData, onClose }) {
             (order.requestedShipDate || "") !== form.requestedShipDate
               ? `; requested ship date ${order.requestedShipDate || "(none)"} -> ${form.requestedShipDate || "(none)"}`
               : ""
-          }`,
+          }${discountChange}`,
         },
       ],
     }));
@@ -242,6 +260,30 @@ export default function OrderEditModal({ order, data, setData, onClose }) {
                 : "No ship date -- this pre-order won't auto-release to the pick queue."}
             </div>
           )}
+        </Field>
+        <Field label="Invoice discount %">
+          <input
+            style={IS}
+            type="number"
+            min="0"
+            max="50"
+            step="0.5"
+            value={form.discountPct}
+            onChange={(e) => setForm((f) => ({ ...f, discountPct: e.target.value }))}
+            placeholder={form.type === "preorder" ? "Prebook %, e.g. 7 (0 = none)" : "Blank = no discount"}
+          />
+          <div style={{ fontSize: 11, color: "#92400E", marginTop: 4 }}>
+            Applied on the invoice (line prices stay standard) and called out in the invoicing email.
+            {form.type === "preorder" && form.discountPct === "" && " Blank on a pre-order = flagged for review."}
+          </div>
+        </Field>
+        <Field label="Discount reason">
+          <input
+            style={IS}
+            value={form.discountNote}
+            onChange={(e) => setForm((f) => ({ ...f, discountNote: e.target.value }))}
+            placeholder={form.type === "preorder" ? "Prebook discount" : "e.g. Show order discount, early-pay"}
+          />
         </Field>
       </div>
 
