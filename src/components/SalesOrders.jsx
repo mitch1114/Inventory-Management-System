@@ -9,9 +9,10 @@ import { pushOutcomePatch, pushOrder } from "../lib/shipstation";
 import { sendShippedEmail, sendStageNotifications, notifyAuditEntry } from "../lib/notify";
 import { billableFreight, freightThreshold } from "../lib/freight";
 import { orderMargin, marginColor } from "../lib/orderMargin";
+import { invoiceDiscountInfo } from "../lib/orderDiscount.js";
 import OrderMarginPanel from "./OrderMarginPanel";
 import ShipmentEditModal from "./ShipmentEditModal";
-import InvoiceDiscountCallout, { InvoiceDiscountTag } from "./InvoiceDiscountCallout";
+import { InvoiceDiscountTag, InvoiceDiscountEditor } from "./InvoiceDiscountCallout";
 import { matchCustomer } from "../lib/historyImport";
 import { Badge, Modal, Field, Table, TR, TD, IS, SS, BP, BS, BD, BAq, BG } from "./ui";
 import DealerPOImport from "./DealerPOImport";
@@ -94,6 +95,25 @@ function printQboInvoices(orders, prodMap, customers) {
       const discAmt = Math.round(merch * discPct * 100) / 100;
       const discLabel = `${o.invoiceDiscountNote || (o.type === "preorder" ? "Prebook discount" : "Discount")} (${Math.round(discPct * 1000) / 10}%)`;
       const total = merch - discAmt + billable;
+      // Discount status, always stated -- this PDF is what gets entered/
+      // imported into QuickBooks, so "no discount" must be explicit too.
+      const disc = invoiceDiscountInfo(o);
+      const discMeta =
+        discAmt > 0
+          ? `${esc(discLabel)} = -$${discAmt.toFixed(2)}`
+          : disc && disc.needsReview
+            ? "CHECK: pre-order, prebook discount not recorded"
+            : o.showOrder
+              ? "Show order pricing included in rates"
+              : "None";
+      const discBox =
+        discAmt > 0
+          ? `<div class="discbox"><b>${esc(discLabel.toUpperCase())} APPLIES: -$${discAmt.toFixed(2)}</b><br/>Line rates below are standard pricing; the discount is the separate "Discount" line. Invoice total after discount: $${total.toFixed(2)}.${o.showOrder ? " Show order pricing is already included in the rates." : ""}</div>`
+          : disc && disc.needsReview
+            ? `<div class="discbox"><b>PRE-ORDER -- PREBOOK DISCOUNT NOT RECORDED</b><br/>Rates are standard pricing. Confirm the customer's prebook program discount before entering this invoice.</div>`
+            : o.showOrder
+              ? `<div class="discbox"><b>SHOW ORDER -- show pricing already included in the line rates.</b> Do not apply an additional discount.</div>`
+              : "";
       return `<div class="invoice">
         <div class="head">
           <div>
@@ -108,9 +128,11 @@ function printQboInvoices(orders, prodMap, customers) {
               <tr><td>Invoice date</td><td>${esc(mdY(invDate))}</td></tr>
               <tr><td><strong>Terms</strong></td><td><strong>${esc(terms)}</strong></td></tr>
               <tr><td>Due date</td><td>${esc(plusDays(invDate, termsDays(terms)))}</td></tr>
+              <tr><td><strong>Discount</strong></td><td><strong>${discMeta}</strong></td></tr>
             </table>
           </div>
         </div>
+        ${discBox}
         <div class="parties">
           <div><div class="lbl">Bill To</div>${addrHtml(billTo)}${isBuyingGroup ? `<div class="for">For: ${esc(o.customer)}</div>` : ""}</div>
           <div><div class="lbl">Ship To</div>${isBuyingGroup ? `${esc(o.customer)}<br/>` : ""}${addrHtml(o.shipToAddr || (cust && cust.address) || "--")}</div>
@@ -129,7 +151,6 @@ function printQboInvoices(orders, prodMap, customers) {
           ${billable > 0 ? `<div>Shipping: $${billable.toFixed(2)}</div>` : ""}
           <div class="grand">Total: $${total.toFixed(2)}</div>
         </div>
-        ${o.showOrder ? `<div class="note">Show order pricing applied to line prices.</div>` : ""}
         ${
           o.shipment && o.shipment.shippingCost > 0 && billable === 0
             ? `<div class="note">Shipping ($${o.shipment.shippingCost.toFixed(2)}) paid by ACC -- order over the freight threshold. Not billed.</div>`
@@ -169,6 +190,7 @@ function printQboInvoices(orders, prodMap, customers) {
   .totals { margin-top: 12px; text-align: right; font-size: 13px; line-height: 1.7; }
   .grand { font-size: 16px; font-weight: bold; }
   .note { margin-top: 10px; font-size: 11px; color: #555; font-style: italic; text-align: right; }
+  .discbox { border: 2px solid #111; background: #f3f3f3; padding: 8px 12px; margin: 0 0 14px; font-size: 12px; line-height: 1.5; }
   .for { margin-top: 5px; font-size: 11px; color: #555; font-style: italic; }
 </style></head><body>${pages}
 <script>window.onload = function(){ window.print(); };</script>
@@ -603,7 +625,7 @@ function OrderDrawer({ order, data, setData, onClose, onEdit }) {
           </div>
         )}
 
-        <InvoiceDiscountCallout order={order} />
+        {!isCancelled && <InvoiceDiscountEditor order={order} setData={setData} />}
 
         {/* Order info grid */}
         <div
