@@ -15,6 +15,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { runOrderAutomation, PREORDER_RELEASE_DAYS } from "../../src/lib/preorderRelease.js";
 import { sendStageEmail } from "../../server/notify/stage-email.js";
+import { invoiceDiscountInfo } from "../../src/lib/orderDiscount.js";
 
 const SS_V2_BASE = "https://api.shipstation.com";
 
@@ -179,7 +180,9 @@ export default async function handler(req, res) {
         const units = filled.reduce((s, q) => s + q, 0);
         const ordered = (o.lines || []).reduce((s, l) => s + l.qty, 0);
         const value = (o.lines || []).reduce((s, l, i) => s + filled[i] * (l.price || 0), 0);
+        const disc = invoiceDiscountInfo(o);
         const result = await sendStageEmail({
+          ...(disc ? { callout: { title: disc.title, lines: disc.lines }, subjectTag: disc.tag } : {}),
           to: rules.map((r) => r.email),
           orderNum: o.orderNum,
           poRef: o.dealerPORef || "",
@@ -194,7 +197,9 @@ export default async function handler(req, res) {
       for (const o of rel.readyBackorders) {
         const units = (o.lines || []).reduce((s, l) => s + (l.qtyFilled != null ? l.qtyFilled : l.qty), 0);
         const value = (o.lines || []).reduce((s, l) => s + (l.qtyFilled != null ? l.qtyFilled : l.qty) * (l.price || 0), 0);
+        const disc = invoiceDiscountInfo(o);
         const result = await sendStageEmail({
+          ...(disc ? { callout: { title: disc.title, lines: disc.lines }, subjectTag: disc.tag } : {}),
           to: rules.map((r) => r.email),
           orderNum: o.orderNum,
           poRef: o.dealerPORef || "",

@@ -19,7 +19,7 @@ export default async function handler(req, res) {
   }
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
 
-  const { accessToken, realmId, customerName, orderNum, date, lines } = req.body || {};
+  const { accessToken, realmId, customerName, orderNum, date, lines, discountPct, discountNote, invoiceNote } = req.body || {};
 
   if (!accessToken || !realmId) {
     return res.status(400).json({ error: "Missing accessToken or realmId." });
@@ -87,6 +87,19 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: false, reason: "no-items", skippedSkus });
     }
 
+    // Program discount (e.g. prebook): order line prices are standard pricing,
+    // so the discount goes on the invoice as a percent-based discount line.
+    const pct = Number(discountPct) || 0;
+    if (pct > 0) {
+      const subtotal = invoiceLines.reduce((s, l) => s + l.Amount, 0);
+      invoiceLines.push({
+        DetailType: "DiscountLineDetail",
+        Amount: Math.round(subtotal * pct * 100) / 100,
+        Description: discountNote || "Discount",
+        DiscountLineDetail: { PercentBased: true, DiscountPercent: Math.round(pct * 10000) / 100 },
+      });
+    }
+
     // 3. Create the invoice (left unsent in QBO -- review before emailing)
     const invRes = await fetch(`${base}/invoice?minorversion=73`, {
       method: "POST",
@@ -95,7 +108,7 @@ export default async function handler(req, res) {
         CustomerRef: { value: customer.Id },
         TxnDate: date,
         DocNumber: orderNum,
-        PrivateNote: `Auto-created from ${orderNum} at Shipment Booked`,
+        PrivateNote: `Auto-created from ${orderNum} at Shipment Booked${invoiceNote ? ` -- ${invoiceNote}` : ""}`,
         Line: invoiceLines,
       }),
     });

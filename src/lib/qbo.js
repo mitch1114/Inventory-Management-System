@@ -2,6 +2,8 @@
 // Manages OAuth tokens in localStorage and provides fetch wrappers for the
 // serverless API endpoints in /api/qbo/*.
 
+import { invoiceDiscountInfo } from "./orderDiscount.js";
+
 const STORAGE_KEY = "qbo_tokens";
 
 // --- Token storage -----------------------------------------------------------
@@ -159,6 +161,7 @@ export async function createInvoiceForOrder(order, prodMap) {
       .filter((l) => l.qty > 0);
 
     if (lines.length === 0) return { success: false, reason: "no-lines" };
+    const disc = invoiceDiscountInfo(order);
 
     const res = await fetch("/api/qbo/create-invoice", {
       method: "POST",
@@ -170,6 +173,9 @@ export async function createInvoiceForOrder(order, prodMap) {
         orderNum: order.orderNum,
         date: (order.date || "").slice(0, 10),
         lines,
+        discountPct: Number(order.invoiceDiscountPct) || 0,
+        discountNote: order.invoiceDiscountNote || (order.type === "preorder" ? "Prebook discount" : "Discount"),
+        invoiceNote: disc ? `${disc.tag}: ${disc.title}` : "",
       }),
     });
 

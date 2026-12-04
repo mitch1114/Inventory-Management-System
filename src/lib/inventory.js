@@ -215,6 +215,9 @@ export function resolveBackorders(data, orderId, policy) {
     ...(order.channel ? { channel: order.channel } : {}),
     ...(order.shipToAddr ? { shipToAddr: order.shipToAddr } : {}),
     ...(order.showOrder ? { showOrder: order.showOrder } : {}),
+    // The remainder is billed under the same program discount
+    ...(order.invoiceDiscountPct != null ? { invoiceDiscountPct: order.invoiceDiscountPct } : {}),
+    ...(order.invoiceDiscountNote ? { invoiceDiscountNote: order.invoiceDiscountNote } : {}),
     backorderOf: order.orderNum,
     backorderOfDate: order.date || todayIso(),
     // Held out of the pick queue until every unit is in stock (see

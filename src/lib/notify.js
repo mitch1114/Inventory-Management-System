@@ -4,6 +4,7 @@
 // these never throw, so a broken email setup can never block order workflow.
 
 import { STAGE_LABEL } from "./constants";
+import { invoiceDiscountInfo } from "./orderDiscount.js";
 import { uid, nowIso } from "./utils";
 
 /**
@@ -74,6 +75,7 @@ export async function sendStageNotifications(order, stage, rules, extraNote) {
       0,
     );
 
+    const disc = invoiceDiscountInfo(order);
     const shipment = order.shipment || {};
     const note = extraNote ||
       (stage === "shipped" && (shipment.carrier || shipment.trackingNum)
@@ -92,6 +94,9 @@ export async function sendStageNotifications(order, stage, rules, extraNote) {
         units,
         value,
         note,
+        // Pre-order / show-order discount callout -- invoices are built from
+        // these emails and line prices are standard pricing
+        ...(disc ? { callout: { title: disc.title, lines: disc.lines }, subjectTag: disc.tag } : {}),
       }),
     });
     const result = await res.json();

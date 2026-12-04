@@ -11,6 +11,7 @@ import { billableFreight, freightThreshold } from "../lib/freight";
 import { orderMargin, marginColor } from "../lib/orderMargin";
 import OrderMarginPanel from "./OrderMarginPanel";
 import ShipmentEditModal from "./ShipmentEditModal";
+import InvoiceDiscountCallout, { InvoiceDiscountTag } from "./InvoiceDiscountCallout";
 import { matchCustomer } from "../lib/historyImport";
 import { Badge, Modal, Field, Table, TR, TD, IS, SS, BP, BS, BD, BAq, BG } from "./ui";
 import DealerPOImport from "./DealerPOImport";
@@ -88,7 +89,11 @@ function printQboInvoices(orders, prodMap, customers) {
         0,
       );
       const billable = billableFreight(o);
-      const total = merch + billable;
+      // Program discount (e.g. prebook) -- line prices are standard pricing
+      const discPct = Number(o.invoiceDiscountPct) || 0;
+      const discAmt = Math.round(merch * discPct * 100) / 100;
+      const discLabel = `${o.invoiceDiscountNote || (o.type === "preorder" ? "Prebook discount" : "Discount")} (${Math.round(discPct * 1000) / 10}%)`;
+      const total = merch - discAmt + billable;
       return `<div class="invoice">
         <div class="head">
           <div>
@@ -114,13 +119,17 @@ function printQboInvoices(orders, prodMap, customers) {
           <thead><tr><th>SKU</th><th>Description</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead>
           <tbody>
             ${rows}
+            ${discAmt > 0 ? `<tr><td class="mono">Discount</td><td>${esc(discLabel)}</td><td class="num">1</td><td class="num">-$${discAmt.toFixed(2)}</td><td class="num">-$${discAmt.toFixed(2)}</td></tr>` : ""}
             ${billable > 0 ? `<tr><td class="mono">Shipping</td><td>Freight / shipping charges</td><td class="num">1</td><td class="num">$${billable.toFixed(2)}</td><td class="num">$${billable.toFixed(2)}</td></tr>` : ""}
           </tbody>
         </table>
         <div class="totals">
-          ${billable > 0 ? `<div>Merchandise: $${merch.toFixed(2)}</div><div>Shipping: $${billable.toFixed(2)}</div>` : ""}
+          ${billable > 0 || discAmt > 0 ? `<div>Merchandise: $${merch.toFixed(2)}</div>` : ""}
+          ${discAmt > 0 ? `<div>${esc(discLabel)}: -$${discAmt.toFixed(2)}</div>` : ""}
+          ${billable > 0 ? `<div>Shipping: $${billable.toFixed(2)}</div>` : ""}
           <div class="grand">Total: $${total.toFixed(2)}</div>
         </div>
+        ${o.showOrder ? `<div class="note">Show order pricing applied to line prices.</div>` : ""}
         ${
           o.shipment && o.shipment.shippingCost > 0 && billable === 0
             ? `<div class="note">Shipping ($${o.shipment.shippingCost.toFixed(2)}) paid by ACC -- order over the freight threshold. Not billed.</div>`
@@ -593,6 +602,8 @@ function OrderDrawer({ order, data, setData, onClose, onEdit }) {
             )}
           </div>
         )}
+
+        <InvoiceDiscountCallout order={order} />
 
         {/* Order info grid */}
         <div
@@ -1277,6 +1288,7 @@ export default function SalesOrders({ data, setData }) {
           const m = orderMargin(o, prodMap);
           const ok = o.fulfillmentStage !== "cancelled" && m.complete;
           return {
+            InvoiceDiscount: m.discount > 0 ? m.discount.toFixed(2) : "",
             COGS: ok ? m.cogs.toFixed(2) : "",
             FET: ok ? m.fet.toFixed(2) : "",
             GrossProfit: ok ? m.profit.toFixed(2) : "",
@@ -1287,7 +1299,7 @@ export default function SalesOrders({ data, setData }) {
       };
     });
     const csv = toCSV(rows, [
-      "OrderNum", "Customer", "Date", "Stage", "Type", "DealerPO", "Lines", "Units", "Value", "ShippingFee", "FreightBilled", "COGS", "FET", "GrossProfit", "MarginPct", "Notes",
+      "OrderNum", "Customer", "Date", "Stage", "Type", "DealerPO", "Lines", "Units", "Value", "ShippingFee", "FreightBilled", "InvoiceDiscount", "COGS", "FET", "GrossProfit", "MarginPct", "Notes",
     ]);
     dlCSV(csv, "sales-orders.csv");
   };
@@ -1488,6 +1500,7 @@ export default function SalesOrders({ data, setData }) {
                     <Badge status={o.channel} label={channelLabel(o.channel)} />
                   )}
                   {o.showOrder && <Badge status="show-order" label="Show" />}
+                  <InvoiceDiscountTag order={o} />
                   {hasBO && <Badge status="backordered" label="BO" />}
                   {o.backorderOf && (
                     <Badge status="backordered" label={`BO of ${o.backorderOf}`} />

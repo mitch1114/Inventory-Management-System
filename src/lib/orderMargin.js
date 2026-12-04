@@ -2,7 +2,8 @@
 // Gross margin on an order, using the price the customer actually agreed to on
 // each line (no list prices needed):
 //
-//   revenue  = merchandise (qty x line price) + freight billed to the customer
+//   revenue  = merchandise (qty x line price) - invoice discount (e.g. prebook)
+//              + freight billed to the customer
 //   costs    = landed cost of goods + FET + shipping cost
 //   profit   = revenue - costs        margin % = profit / revenue
 //
@@ -68,6 +69,8 @@ export function orderMargin(order, prodMap) {
   let estimatedCost = false;
   const missingCost = [];
   const missingFet = [];
+  // Invoice discount (e.g. prebook) comes off the standard line prices
+  const discPct = Number(order.invoiceDiscountPct) || 0;
   const lines = (order.lines || []).map((l) => {
     const p = prodMap[l.productId];
     const qty = shipped ? filledQty(l) : l.qty;
@@ -95,10 +98,10 @@ export function orderMargin(order, prodMap) {
       price,
       unitCost,
       unitFet,
-      revenue: rev,
+      revenue: rev * (1 - discPct),
       cogs: cost,
       fet: tax,
-      profit: rev - cost - tax,
+      profit: rev * (1 - discPct) - cost - tax,
       costSource: snap ? "snapshot" : unitCost > 0 ? "current" : "missing",
     };
   });
@@ -106,10 +109,13 @@ export function orderMargin(order, prodMap) {
   const freightKnown = ship.shippingCost != null && ship.shippingCost !== "";
   const shippingCost = freightKnown ? Number(ship.shippingCost) || 0 : 0;
   const freightBilled = freightKnown ? billableFreight(order) : 0;
-  const revenue = merch + freightBilled;
+  const discount = Math.round(merch * discPct * 100) / 100;
+  const revenue = merch - discount + freightBilled;
   const profit = revenue - cogs - fet - shippingCost;
   return {
     merch,
+    discount,
+    discountPct: discPct,
     freightBilled,
     revenue,
     cogs,
@@ -129,9 +135,9 @@ export function orderMargin(order, prodMap) {
 
 /** Sum margins over many orders. */
 export function sumMargins(results) {
-  const t = { merch: 0, freightBilled: 0, revenue: 0, cogs: 0, fet: 0, shippingCost: 0, accFreight: 0, profit: 0, orders: 0, incomplete: 0, estimated: 0 };
+  const t = { merch: 0, discount: 0, freightBilled: 0, revenue: 0, cogs: 0, fet: 0, shippingCost: 0, accFreight: 0, profit: 0, orders: 0, incomplete: 0, estimated: 0 };
   results.forEach((m) => {
-    ["merch", "freightBilled", "revenue", "cogs", "fet", "shippingCost", "accFreight", "profit"].forEach((k) => (t[k] += m[k]));
+    ["merch", "discount", "freightBilled", "revenue", "cogs", "fet", "shippingCost", "accFreight", "profit"].forEach((k) => (t[k] += m[k] || 0));
     t.orders++;
     if (!m.complete) t.incomplete++;
     if (m.estimatedCost) t.estimated++;

@@ -13,6 +13,7 @@ import { sendShippedEmail, sendStageNotifications, notifyAuditEntry } from "../l
 import OrderEditModal from "./OrderEditModal";
 import OrderMarginPanel from "./OrderMarginPanel";
 import ShipmentEditModal from "./ShipmentEditModal";
+import InvoiceDiscountCallout, { InvoiceDiscountTag } from "./InvoiceDiscountCallout";
 import HelpPanel from "./HelpPanel";
 
 const PICK_VERIFY_HELP = [
@@ -1198,6 +1199,7 @@ ${o.notes ? `<div class="note"><b>Notes:</b> ${esc(o.notes)}</div>` : ""}
                         )}
                         {hasBO && <Badge status="backordered" label="Has BO" />}
                         {o.backorderOf && <Badge status="backordered" label={`BO of ${o.backorderOf}`} />}
+                        <InvoiceDiscountTag order={o} />
                         {o.type === "preorder" && (
                           <Badge
                             status="preorder"
@@ -1581,6 +1583,7 @@ ${o.notes ? `<div class="note"><b>Notes:</b> ${esc(o.notes)}</div>` : ""}
               })}
             </tbody>
           </table>
+          <InvoiceDiscountCallout order={detailOrder} />
           <OrderMarginPanel order={detailOrder} products={data.products} />
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             {LOCKING.has(detailOrder.fulfillmentStage) && (
