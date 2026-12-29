@@ -12,6 +12,10 @@
 //   - type "preorder" with no discount recorded: flagged so the program
 //     discount gets confirmed instead of silently missed
 //
+// Backorders keep the original order's discount: it's copied when they are split
+// off (resolveBackorders), filled in later if it was recorded after the split
+// (inheritBackorderDiscounts), and updated with it (setInvoiceDiscount).
+//
 // Shared by the browser app and the server cron -- no imports.
 
 // 2027 prebook program tiers (pricing workbook "Programs" sheet). Chosen by
@@ -29,6 +33,47 @@ export const PREBOOK_TIERS = {
     [5000, 0.03],
   ],
 };
+
+const OPEN_STAGES = new Set(["confirmed", "picked", "booked"]);
+
+/**
+ * Record an invoice discount on an order (pct = fraction, undefined = none) and
+ * carry the change to its open backorders, at any depth, that had the same
+ * discount. A backorder given its own different discount keeps it, as do
+ * shipped ones. Clearing a backorder's discount stores an explicit 0 so it
+ * isn't picked up from the original order again.
+ * @returns {{ salesOrders: Object[], updatedBackorders: string[] }}
+ */
+export function setInvoiceDiscount(salesOrders, orderId, pct, note) {
+  const order = salesOrders.find((o) => o.id === orderId);
+  if (!order) return { salesOrders, updatedBackorders: [] };
+  const val = (o) => (o.invoiceDiscountPct != null && o.invoiceDiscountPct !== "" ? Number(o.invoiceDiscountPct) : null);
+  const before = val(order);
+  const next = pct == null && order.backorderOf && before != null ? 0 : pct;
+  const patch = { invoiceDiscountPct: next, invoiceDiscountNote: next ? note : undefined };
+  const ids = new Set([orderId]);
+  const updatedBackorders = [];
+  if (before !== (next == null ? null : next) || order.invoiceDiscountNote !== patch.invoiceDiscountNote) {
+    const walked = new Set([order.orderNum]);
+    const queue = [order.orderNum];
+    while (queue.length) {
+      const num = queue.shift();
+      salesOrders.forEach((o) => {
+        if (o.backorderOf !== num || walked.has(o.orderNum)) return;
+        walked.add(o.orderNum);
+        if (val(o) !== before && val(o) != null) return; // own discount -- its branch keeps it
+        queue.push(o.orderNum);
+        if (!OPEN_STAGES.has(o.fulfillmentStage)) return;
+        ids.add(o.id);
+        updatedBackorders.push(o.orderNum);
+      });
+    }
+  }
+  return {
+    salesOrders: salesOrders.map((o) => (ids.has(o.id) ? { ...o, ...patch } : o)),
+    updatedBackorders,
+  };
+}
 
 const filledQty = (l) => (l.qtyFilled != null ? l.qtyFilled : l.qty);
 export const orderMerch = (o, { ordered = false } = {}) =>
@@ -85,7 +130,8 @@ export function invoiceDiscountInfo(order) {
     );
     tags.push(`${isPre ? "PRE-ORDER " : ""}${pctLabel(pct)} OFF`);
   } else if (isPre) {
-    const sugg = suggestPrebookPct(order.channel, orderMerch(order, { ordered: true }));
+    // A backorder is only the remainder, so its own size says nothing about the tier
+    const sugg = order.backorderOf ? null : suggestPrebookPct(order.channel, orderMerch(order, { ordered: true }));
     title = recorded ? "PRE-ORDER -- NO DISCOUNT (confirmed)" : "PRE-ORDER -- CONFIRM PREBOOK DISCOUNT";
     lines.push(
       recorded

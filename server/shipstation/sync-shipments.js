@@ -6,6 +6,24 @@
 
 const SS_BASE = "https://ssapi.shipstation.com";
 
+// Total one or more non-voided shipments: sum label costs, join tracking
+// numbers, use the latest ship date.
+function summarize(list) {
+  const latest = list.reduce((a, b) => (String(a.shipDate || "") >= String(b.shipDate || "") ? a : b));
+  const cost = list.reduce((sum, s) => sum + (Number(s.shipmentCost) || 0) + (Number(s.insuranceCost) || 0), 0);
+  const tracking = [...new Set(list.map((s) => s.trackingNumber).filter(Boolean))];
+  return {
+    carrier: latest.carrierCode || latest.serviceCode || "",
+    trackingNum: tracking.join(","),
+    shipDate: latest.shipDate ? latest.shipDate.slice(0, 10) : "",
+    delivered: latest.deliveryDate ? true : false,
+    deliveryDate: latest.deliveryDate ? latest.deliveryDate.slice(0, 10) : "",
+    shipstationShipmentId: latest.shipmentId,
+    shippingCost: Math.round(cost * 100) / 100,
+    shipmentCount: list.length,
+  };
+}
+
 export default async function handler(req, res) {
   const _origin = req.headers.origin || ""; res.setHeader("Access-Control-Allow-Origin", _origin);
   res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
@@ -39,28 +57,25 @@ export default async function handler(req, res) {
       if (!response.ok) continue;
       const data = await response.json();
 
-      // Orders often ship in multiple boxes -- aggregate every non-voided
-      // shipment: sum label costs, join tracking numbers, use latest ship date.
-      const active = (data.shipments || []).filter((s) => !s.voided);
+      // Orders often ship in multiple boxes -- aggregate every non-voided shipment
+      // (order-number search can match by prefix -- "95477" must not pick up its
+      // backorder "95477-SO-0116", which is a different order)
+      const active = (data.shipments || []).filter(
+        (s) => !s.voided && !String(s.orderNumber || "").startsWith(`${orderNum}-SO-`),
+      );
       if (active.length > 0) {
-        const latest = active.reduce((a, b) =>
-          String(a.shipDate || "") >= String(b.shipDate || "") ? a : b,
-        );
-        const cost = active.reduce(
-          (sum, s) => sum + (Number(s.shipmentCost) || 0) + (Number(s.insuranceCost) || 0),
-          0,
-        );
-        const tracking = [...new Set(active.map((s) => s.trackingNumber).filter(Boolean))];
+        // byOrder: the same totals per ShipStation order, for when several of
+        // our orders were pushed under one number (see src/lib/ssMatch.js)
+        const groups = {};
+        for (const s of active) (groups[s.orderId] = groups[s.orderId] || []).push(s);
         shipments.push({
           orderNumber: orderNum,
-          carrier: latest.carrierCode || latest.serviceCode || "",
-          trackingNum: tracking.join(","),
-          shipDate: latest.shipDate ? latest.shipDate.slice(0, 10) : "",
-          delivered: latest.deliveryDate ? true : false,
-          deliveryDate: latest.deliveryDate ? latest.deliveryDate.slice(0, 10) : "",
-          shipstationShipmentId: latest.shipmentId,
-          shippingCost: Math.round(cost * 100) / 100,
-          shipmentCount: active.length,
+          ...summarize(active),
+          byOrder: Object.values(groups).map((g) => ({
+            shipstationOrderId: g[0].orderId,
+            orderKey: g[0].orderKey || "",
+            ...summarize(g),
+          })),
         });
       }
     }

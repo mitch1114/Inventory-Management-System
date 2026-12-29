@@ -1,16 +1,25 @@
 import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { Html5Qrcode } from "html5-qrcode";
 import { STAGES, STAGE_LABEL, STAGE_NEXT, STAGE_BTN, LOCKING, CHANNELS } from "../lib/constants";
-import { computeInventory, advanceStage, resolveBackorders, preOrderCoverage, preOrderTip } from "../lib/inventory";
-import { isHeldPreorder, isHeldBackorder, releaseDateOf, PREORDER_RELEASE_DAYS } from "../lib/preorderRelease.js";
+import {
+  computeInventory,
+  advanceStage,
+  resolveBackorders,
+  splitShortBackorder,
+  preOrderCoverage,
+  preOrderTip,
+} from "../lib/inventory";
+import { isHeldPreorder, isHeldBackorder, backorderLabel, releaseDateOf, PREORDER_RELEASE_DAYS } from "../lib/preorderRelease.js";
 import BackorderPolicyPicker from "./BackorderPolicyPicker";
 import { fmt, fmtNum, fmtDate, todayIso, uid, nowIso } from "../lib/utils";
 import { Badge, Modal, Field, IS, BP, BS, BD } from "./ui";
 import { pushOrder, syncShipments, pushOutcomePatch } from "../lib/shipstation";
+import { ssLookupNumber, matchShipments } from "../lib/ssMatch.js";
 import { isQboConnected, createInvoiceForOrder } from "../lib/qbo";
 import { buildScanIndex, matchScan, SCANNER_CONFIG, DECODER_OPTIONS, CAMERA_CONSTRAINTS, waitForElement } from "../lib/scan";
 import { sendShippedEmail, sendStageNotifications, notifyAuditEntry } from "../lib/notify";
 import OrderEditModal from "./OrderEditModal";
+import SplitBackorderModal from "./SplitBackorderModal";
 import OrderMarginPanel from "./OrderMarginPanel";
 import ShipmentEditModal from "./ShipmentEditModal";
 import InvoiceDiscountCallout, { InvoiceDiscountTag } from "./InvoiceDiscountCallout";
@@ -53,6 +62,7 @@ const SHIPPED_DISPLAY_LIMIT = 15;
 export default function PipelineView({ data, setData }) {
   const [advModal, setAdvModal] = useState(null);
   const [shipEditId, setShipEditId] = useState(null); // order id whose shipment is being edited
+  const [splitOrder, setSplitOrder] = useState(null); // backorder being split (ship in-stock, re-backorder the rest)
   const [detailOrder, setDetailOrder] = useState(null); // order detail / print pick sheet popup
   const [editOrder, setEditOrder] = useState(null); // order being edited (add lines / change qtys)
   const [showInventory, setShowInventory] = useState(false); // live-inventory table collapsed by default
@@ -340,7 +350,8 @@ ${o.notes ? `<div class="note"><b>Notes:</b> ${esc(o.notes)}</div>` : ""}
     setPickLastScan(null);
     setPickScanError(null);
     setMispicks([]);
-    setBoPolicy("kill");
+    // A backorder's remainder is still owed -- keep it unless told otherwise
+    setBoPolicy(o.backorderOf ? "split" : "kill");
   };
 
   // Ship form -> shipment object: shippingCost input is a string; store a
@@ -365,6 +376,8 @@ ${o.notes ? `<div class="note"><b>Notes:</b> ${esc(o.notes)}</div>` : ""}
       // Resolve any outstanding backorders before shipping (fill & kill or split)
       const base = next === "shipped" ? resolveBackorders(d, o.id, boPolicy) : d;
       let result = advanceStage(base, o.id, next, next === "shipped" ? normShipForm(shipForm) : null, adjusted);
+      // A backorder picked short: what's missing becomes a new backorder now
+      if (next === "picked") result = splitShortBackorder(result, o.id);
       // Log mispicks if any occurred during picking
       if (next === "picked" && mispicks.length > 0) {
         result = {
@@ -406,6 +419,12 @@ ${o.notes ? `<div class="note"><b>Notes:</b> ${esc(o.notes)}</div>` : ""}
         const newFilled = Math.max(0, Math.min(l.qty, adjMap[l.productId]));
         return { ...l, qtyFilled: newFilled, qtyBackordered: l.qty - newFilled };
       });
+      if (o.backorderOf) {
+        // The short units moved to their own backorder (splitShortBackorder)
+        advancedOrder.lines = advancedOrder.lines
+          .filter((l) => l.qtyFilled > 0)
+          .map((l) => ({ ...l, qty: l.qtyFilled, qtyBackordered: 0 }));
+      }
     }
 
     // Fire-and-forget teammate stage notification -- never blocks the advance.
@@ -580,23 +599,14 @@ ${o.notes ? `<div class="note"><b>Notes:</b> ${esc(o.notes)}</div>` : ""}
     setSsSyncing(true);
     setSsStatus("Syncing with ShipStation...");
     try {
-      // ShipStation order numbers are the dealer PO ref when available -- prefer
-      // the number stored at push time, then the PO ref, then our order number.
-      const ssNumFor = (o) => o.ssOrderNumber || o.dealerPORef || o.orderNum;
-      const orderNums = targets.map(ssNumFor);
+      const orderNums = [...new Set(targets.map(ssLookupNumber))];
       const result = await syncShipments(orderNums);
       if (result.success && result.shipments && result.shipments.length > 0) {
         // Auto-advance shipped orders and apply tracking + shipping cost
         setData((d) => {
           let updated = { ...d };
           const logs = [];
-          for (const s of result.shipments) {
-            const order = updated.salesOrders.find(
-              (o) =>
-                (o.ssOrderNumber || o.dealerPORef || o.orderNum) === s.orderNumber &&
-                (o.fulfillmentStage === "booked" || o.fulfillmentStage === "shipped"),
-            );
-            if (!order) continue;
+          for (const { order, shipment: s } of matchShipments(result.shipments, d.salesOrders)) {
             const shipInfo = {
               carrier: s.carrier || "",
               trackingNum: s.trackingNum || "",
@@ -604,6 +614,9 @@ ${o.notes ? `<div class="note"><b>Notes:</b> ${esc(o.notes)}</div>` : ""}
               ...(s.shippingCost != null ? { shippingCost: s.shippingCost } : {}),
             };
             if (order.fulfillmentStage === "booked") {
+              // Nobody is here to choose what happens to unshipped units, so
+              // they're always kept as a tracked backorder, never dropped
+              updated = resolveBackorders(updated, order.id, "split");
               updated = advanceStage(updated, order.id, "shipped", shipInfo);
               logs.push({
                 id: uid(),
@@ -647,13 +660,8 @@ ${o.notes ? `<div class="note"><b>Notes:</b> ${esc(o.notes)}</div>` : ""}
         });
         // Fire-and-forget teammate notifications for orders auto-advanced to
         // shipped -- matched outside the setData updater so nothing fires twice.
-        for (const s of result.shipments) {
-          const order = data.salesOrders.find(
-            (o) =>
-              (o.ssOrderNumber || o.dealerPORef || o.orderNum) === s.orderNumber &&
-              o.fulfillmentStage === "booked",
-          );
-          if (!order) continue;
+        for (const { order, shipment: s } of matchShipments(result.shipments, data.salesOrders)) {
+          if (order.fulfillmentStage !== "booked") continue;
           try {
             sendStageNotifications(
               {
@@ -717,6 +725,8 @@ ${o.notes ? `<div class="note"><b>Notes:</b> ${esc(o.notes)}</div>` : ""}
   const pickTotalOrdered = advModal ? advModal.lines.reduce((s, l) => s + l.qty, 0) : 0;
   const pickTotalFilled = pickQtys.reduce((s, l) => s + l.qtyFilled, 0);
   const pickTotalBO = pickTotalOrdered - pickTotalFilled;
+  const pickedNothing =
+    !!advModal && !!advModal.backorderOf && advModal.fulfillmentStage === "confirmed" && pickTotalFilled === 0;
   const pickFillRate = pickTotalOrdered > 0 ? (pickTotalFilled / pickTotalOrdered) * 100 : 100;
 
   return (
@@ -1012,7 +1022,8 @@ ${o.notes ? `<div class="note"><b>Notes:</b> ${esc(o.notes)}</div>` : ""}
               Backorders waiting on stock ({boHoldOrders.length})
             </span>
             <span style={{ fontSize: 11, color: "#9A3412" }}>
-              Moves to Confirmed automatically once every unit is in stock.
+              Moves to Confirmed automatically once every unit is in stock. Can&apos;t wait? Ship what&apos;s in stock and the
+              rest goes on a new backorder.
             </span>
             <span style={{ marginLeft: "auto", fontSize: 11, fontWeight: 700, color: "#C2410C" }}>
               {boOpen ? "Hide" : "Show"}
@@ -1051,8 +1062,11 @@ ${o.notes ? `<div class="note"><b>Notes:</b> ${esc(o.notes)}</div>` : ""}
                           </span>
                           {o.dealerPORef && <div style={{ fontSize: 10, fontFamily: "monospace", color: "#94A3B8" }}>{o.dealerPORef}</div>}
                         </td>
-                        <td style={{ ...td, fontWeight: 600, color: "#0F172A" }}>{o.customer}</td>
-                        <td style={{ ...td, fontFamily: "monospace" }}>{o.backorderOf}</td>
+                        <td style={{ ...td, fontWeight: 600, color: "#0F172A" }}>
+                          {o.customer}
+                          <div><InvoiceDiscountTag order={o} /></div>
+                        </td>
+                        <td style={td}>{backorderLabel(o).replace(/^BO of /, "")}</td>
                         <td style={td}>{fmtNum(ordered)}</td>
                         <td style={td}>{fmt(total)}</td>
                         <td style={td} title={shortSkus ? `Waiting on: ${shortSkus}` : undefined}>
@@ -1069,9 +1083,21 @@ ${o.notes ? `<div class="note"><b>Notes:</b> ${esc(o.notes)}</div>` : ""}
                             Edit
                           </button>
                           <button
+                            onClick={() => setSplitOrder(o)}
+                            disabled={short >= ordered}
+                            title={
+                              short >= ordered
+                                ? "Nothing on this backorder is in stock yet"
+                                : `Send the ${fmtNum(ordered - short)} in-stock units to Confirmed and put the other ${fmtNum(short)} on a new backorder`
+                            }
+                            style={{ padding: "4px 10px", borderRadius: 6, border: "1px solid #FED7AA", background: short >= ordered ? "#F8FAFC" : "#C2410C", color: short >= ordered ? "#94A3B8" : "#FFFFFF", fontWeight: 700, fontSize: 11, cursor: short >= ordered ? "not-allowed" : "pointer", fontFamily: "inherit" }}
+                          >
+                            {short >= ordered ? "Nothing in stock" : `Ship ${fmtNum(ordered - short)}, backorder ${fmtNum(short)}`}
+                          </button>
+                          <button
                             onClick={() => openAdvance(o)}
-                            title="Ship what's in stock now (partial fills allowed)"
-                            style={{ padding: "4px 10px", borderRadius: 6, border: "1px solid #FED7AA", background: "#FFFFFF", color: "#C2410C", fontWeight: 700, fontSize: 11, cursor: "pointer", fontFamily: "inherit" }}
+                            title="Type in the quantities actually picked; anything short goes on a new backorder"
+                            style={{ padding: "4px 10px", borderRadius: 6, border: "1px solid #FED7AA", background: "#FFFFFF", color: "#C2410C", fontWeight: 700, fontSize: 11, cursor: "pointer", fontFamily: "inherit", marginLeft: 6 }}
                           >
                             Pick Anyway
                           </button>
@@ -1198,7 +1224,7 @@ ${o.notes ? `<div class="note"><b>Notes:</b> ${esc(o.notes)}</div>` : ""}
                           <Badge status={stage} label={STAGE_LABEL[stage]} />
                         )}
                         {hasBO && <Badge status="backordered" label="Has BO" />}
-                        {o.backorderOf && <Badge status="backordered" label={`BO of ${o.backorderOf}`} />}
+                        {o.backorderOf && <Badge status="backordered" label={backorderLabel(o)} />}
                         <InvoiceDiscountTag order={o} />
                         {o.type === "preorder" && (
                           <Badge
@@ -1959,8 +1985,15 @@ ${o.notes ? `<div class="note"><b>Notes:</b> ${esc(o.notes)}</div>` : ""}
                     color: "#B91C1C",
                   }}
                 >
-                  <strong>{fmtNum(pickTotalBO)} units</strong> will be placed on backorder.
-                  These will auto-fill when inventory is received via Supplier POs.
+                  {advModal.backorderOf && pickTotalFilled === 0 ? (
+                    <span>Nothing is picked, so there is nothing to ship. Enter at least one unit, or cancel.</span>
+                  ) : (
+                    <span>
+                      <strong>{fmtNum(pickTotalBO)} units</strong> will be placed on{" "}
+                      {advModal.backorderOf ? "a new backorder" : "backorder"}.
+                      These will auto-fill when inventory is received via Supplier POs.
+                    </span>
+                  )}
                 </div>
               )}
 
@@ -2112,11 +2145,28 @@ ${o.notes ? `<div class="note"><b>Notes:</b> ${esc(o.notes)}</div>` : ""}
             <button style={BS} onClick={async () => { await stopPickScanner(); setAdvModal(null); }}>
               Cancel
             </button>
-            <button style={BP} onClick={doAdvance}>
+            <button
+              style={{ ...BP, ...(pickedNothing ? { opacity: 0.5, cursor: "not-allowed" } : {}) }}
+              disabled={pickedNothing}
+              onClick={doAdvance}
+            >
               {STAGE_BTN[advModal.fulfillmentStage]}
             </button>
           </div>
         </Modal>
+      )}
+      {splitOrder && (
+        <SplitBackorderModal
+          order={data.salesOrders.find((o) => o.id === splitOrder.id) || splitOrder}
+          prodMap={prodMap}
+          onClose={() => setSplitOrder(null)}
+          onConfirm={() => {
+            // The automatic order pass then moves the (now complete) order to
+            // Confirmed and sends the team its "Confirmed" email
+            setData((d) => splitShortBackorder(d, splitOrder.id));
+            setSplitOrder(null);
+          }}
+        />
       )}
     </div>
   );

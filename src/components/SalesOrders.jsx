@@ -1,7 +1,7 @@
 import { useState, useMemo } from "react";
 import { STAGES, STAGE_LABEL, STAGE_NEXT, STAGE_BTN, LOCKING, CHANNELS, MIDSTATES_BILL_TO } from "../lib/constants";
-import { computeInventory, advanceStage, resolveBackorders, preOrderCoverage } from "../lib/inventory";
-import { isHeldPreorder } from "../lib/preorderRelease.js";
+import { computeInventory, advanceStage, resolveBackorders, splitShortBackorder, preOrderCoverage } from "../lib/inventory";
+import { isHeldPreorder, backorderLabel } from "../lib/preorderRelease.js";
 import BackorderPolicyPicker from "./BackorderPolicyPicker";
 import { uid, fmt, fmtNum, fmtDate, nowIso, todayIso, toCSV, dlCSV } from "../lib/utils";
 import { isQboConnected, fetchInvoices, createInvoiceForOrder } from "../lib/qbo";
@@ -29,7 +29,7 @@ const channelLabel = (v) => {
 // PDF) so the bookkeeper can enter/attach them in QuickBooks. Payment terms
 // come from the customer record (default Net 30) and drive the due date;
 // freight appears ONLY when the billing rules say the customer pays (dealers
-// under $1,000 merchandise, distributors under $4,000).
+// under $1,000 merchandise, distributors under $4,000; never on backorders).
 const termsDays = (terms) => {
   const m = /net\s*(\d+)/i.exec(terms || "");
   if (m) return Number(m[1]);
@@ -153,7 +153,7 @@ function printQboInvoices(orders, prodMap, customers) {
         </div>
         ${
           o.shipment && o.shipment.shippingCost > 0 && billable === 0
-            ? `<div class="note">Shipping ($${o.shipment.shippingCost.toFixed(2)}) paid by ACC -- order over the freight threshold. Not billed.</div>`
+            ? `<div class="note">Shipping ($${o.shipment.shippingCost.toFixed(2)}) paid by ACC -- ${o.backorderOf ? "backorder" : "order over the freight threshold"}. Not billed.</div>`
             : ""
         }
       </div>`;
@@ -377,7 +377,11 @@ function OrderDrawer({ order, data, setData, onClose, onEdit }) {
 
   const doAdvance = (info) => {
     if (!nextStage) return;
-    setData((d) => advanceStage(d, order.id, nextStage, info || null));
+    setData((d) => {
+      const next = advanceStage(d, order.id, nextStage, info || null);
+      // A backorder picked short: what's missing becomes a new backorder now
+      return nextStage === "picked" ? splitShortBackorder(next, order.id) : next;
+    });
     runStageAutomation(nextStage);
   };
 
@@ -392,7 +396,8 @@ function OrderDrawer({ order, data, setData, onClose, onEdit }) {
             ? String(order.shipment.shippingCost)
             : "",
       });
-      setBoPolicy("kill");
+      // A backorder's remainder is still owed -- keep it unless told otherwise
+      setBoPolicy(order.backorderOf ? "split" : "kill");
       setShipModal(true);
     } else {
       doAdvance();
@@ -776,10 +781,9 @@ function OrderDrawer({ order, data, setData, onClose, onEdit }) {
                 {" "}-- Shipping cost: {fmt(order.shipment.shippingCost)}
                 {order.shipment.shippingCost > 0 && (
                   <span style={{ fontWeight: 600 }}>
-                    {billableFreight(order) > 0
-                      ? " (BILLED to customer -- under "
-                      : " (ACC pays -- order over "}
-                    {fmt(freightThreshold(order))})
+                    {order.backorderOf
+                      ? " (ACC pays -- backorder)"
+                      : `${billableFreight(order) > 0 ? " (BILLED to customer -- under " : " (ACC pays -- order over "}${fmt(freightThreshold(order))})`}
                   </span>
                 )}
               </span>
@@ -1525,7 +1529,7 @@ export default function SalesOrders({ data, setData }) {
                   <InvoiceDiscountTag order={o} />
                   {hasBO && <Badge status="backordered" label="BO" />}
                   {o.backorderOf && (
-                    <Badge status="backordered" label={`BO of ${o.backorderOf}`} />
+                    <Badge status="backordered" label={backorderLabel(o)} />
                   )}
                 </div>
               </TD>

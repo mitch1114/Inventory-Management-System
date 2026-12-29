@@ -1,6 +1,6 @@
 import { LOCKING, STAGE_LABEL } from "./constants";
 import { uid, nowIso, todayIso, nextSoNumber, fmtNum } from "./utils";
-import { lockedByProduct, preOrderCoverage, isHeldPreorder, priorityDate } from "./preorderRelease.js";
+import { lockedByProduct, preOrderCoverage, isHeldPreorder, priorityDate, backorderLevel } from "./preorderRelease.js";
 import { snapshotLineCosts } from "./orderMargin";
 
 export { preOrderCoverage };
@@ -146,7 +146,8 @@ export function advanceStage(data, orderId, newStage, shipInfo, adjustedLines) {
 //   reporting still reflects the shortfall after shipment.
 // policy "split": move the remainder to a new confirmed sales order (numbered
 //   like any other SO, tagged with backorderOf) that locks stock and auto-fills
-//   from receiving like a normal order.
+//   from receiving like a normal order. Works on a backorder too (a 2nd
+//   backorder): it keeps the original order's date for stock priority.
 export function resolveBackorders(data, orderId, policy) {
   const order = data.salesOrders.find((o) => o.id === orderId);
   if (!order) return data;
@@ -219,7 +220,8 @@ export function resolveBackorders(data, orderId, policy) {
     ...(order.invoiceDiscountPct != null ? { invoiceDiscountPct: order.invoiceDiscountPct } : {}),
     ...(order.invoiceDiscountNote ? { invoiceDiscountNote: order.invoiceDiscountNote } : {}),
     backorderOf: order.orderNum,
-    backorderOfDate: order.date || todayIso(),
+    backorderLevel: backorderLevel(order) + 1,
+    backorderOfDate: priorityDate(order) || todayIso(),
     // Held out of the pick queue until every unit is in stock (see
     // markReadyBackorders); complete from the start -> straight to Confirmed
     ...(complete ? { backorderReadyAt: nowIso() } : { backorderWaiting: true }),
@@ -231,9 +233,11 @@ export function resolveBackorders(data, orderId, policy) {
     o.id === orderId
       ? {
           ...o,
-          lines: o.lines.map((l) =>
-            boOf(l) > 0 ? { ...l, qty: l.qty - boOf(l), qtyBackordered: 0 } : l,
-          ),
+          lines: o.lines
+            .map((l) => (boOf(l) > 0 ? { ...l, qty: l.qty - boOf(l), qtyBackordered: 0 } : l))
+            // On a backorder being split again, fully short lines now live on
+            // the new backorder -- don't leave empty rows on the pick sheet
+            .filter((l) => !(o.backorderOf && l.qty === 0 && !l.qtyKilled)),
         }
       : o,
   );
@@ -252,6 +256,21 @@ export function resolveBackorders(data, orderId, policy) {
       },
     ],
   };
+}
+
+// Units on an order that can ship now / that are still short
+export const filledUnits = (o) => (o.lines || []).reduce((s, l) => s + lineFilled(l), 0);
+export const shortUnits = (o) => (o.lines || []).reduce((s, l) => s + lineBO(l), 0);
+
+/**
+ * Backorder a backorder: keep the in-stock units on this order (now complete,
+ * so it goes to the pick queue) and move what's still short to a new backorder.
+ * No-op for regular orders, complete backorders, and ones with nothing to ship.
+ */
+export function splitShortBackorder(data, orderId) {
+  const o = data.salesOrders.find((x) => x.id === orderId);
+  if (!o || !o.backorderOf || filledUnits(o) === 0 || shortUnits(o) === 0) return data;
+  return resolveBackorders(data, orderId, "split");
 }
 
 export function autoAllocate(data, receivedLines) {

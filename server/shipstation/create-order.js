@@ -4,6 +4,8 @@
 // ShipStation API: POST /orders/createorder
 // Docs: https://www.shipstation.com/docs/api/orders/create-update-order/
 
+import { ssLookupNumber } from "../../src/lib/ssMatch.js";
+
 const SS_BASE = "https://ssapi.shipstation.com";
 
 export default async function handler(req, res) {
@@ -208,7 +210,8 @@ export default async function handler(req, res) {
     // repeat pushes update the same order (no duplicates).
     const ssOrder = {
       orderKey: order.id || order.orderNum,
-      orderNumber: order.dealerPORef || order.orderNum,
+      // Orders pushed before keep the number they already have in ShipStation
+      orderNumber: ssLookupNumber(order),
       orderDate: order.date || new Date().toISOString().slice(0, 10),
       orderStatus: "awaiting_shipment",
       customerUsername: order.customer || "Unknown",
