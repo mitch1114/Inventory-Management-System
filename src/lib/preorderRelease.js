@@ -277,16 +277,17 @@ export function markReadyBackorders(data, { now, makeId }) {
 const hasDiscount = (o) => o.invoiceDiscountPct != null && o.invoiceDiscountPct !== "";
 
 /**
- * Open backorders are billed under the original order's program: one with no
+ * Backorders are billed under the original order's program: one with no
  * invoice discount recorded takes the discount (and show-order flag) of the
  * nearest order up its backorder chain that has one. A discount already on the
- * backorder -- including an explicit 0% -- is never overwritten, and shipped
- * backorders are left alone (they may already be invoiced).
+ * backorder -- including an explicit 0% -- is never overwritten. Shipped ones
+ * are included: invoicing (the QBO export) happens after shipment, and it must
+ * not print "Discount: None" for them.
  * Pure -- returns { data, inherited: [{ orderNum, from }] }.
  */
 export function inheritBackorderDiscounts(data, { now, makeId }) {
   const needs = (o) =>
-    o.backorderOf && LOCKING.has(o.fulfillmentStage) && (!hasDiscount(o) || !o.showOrder);
+    o.backorderOf && o.fulfillmentStage !== "cancelled" && (!hasDiscount(o) || !o.showOrder);
   if (!(data.salesOrders || []).some(needs)) return { data, inherited: [] };
   const byNum = Object.fromEntries(data.salesOrders.map((o) => [o.orderNum, o]));
   const findUp = (o, test) => {
@@ -350,7 +351,7 @@ export function inheritBackorderDiscounts(data, { now, makeId }) {
  * The automatic order pass run by the app and the cron: fill current orders
  * (and backorders) from shelf stock first, release pre-orders that are due
  * (they take the reserved stock that's left), carry invoice discounts down to
- * open backorders, then move complete backorders into the pick queue.
+ * backorders, then move complete backorders into the pick queue.
  * Returns { data, filled, released, readyBackorders }; `data` is the same
  * object that was passed in when nothing changed.
  */
