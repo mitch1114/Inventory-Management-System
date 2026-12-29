@@ -29,7 +29,7 @@ const channelLabel = (v) => {
 // PDF) so the bookkeeper can enter/attach them in QuickBooks. Payment terms
 // come from the customer record (default Net 30) and drive the due date;
 // freight appears ONLY when the billing rules say the customer pays (dealers
-// under $1,000 merchandise, distributors under $4,000).
+// under $1,000 merchandise, distributors under $4,000; never on backorders).
 const termsDays = (terms) => {
   const m = /net\s*(\d+)/i.exec(terms || "");
   if (m) return Number(m[1]);
@@ -153,7 +153,7 @@ function printQboInvoices(orders, prodMap, customers) {
         </div>
         ${
           o.shipment && o.shipment.shippingCost > 0 && billable === 0
-            ? `<div class="note">Shipping ($${o.shipment.shippingCost.toFixed(2)}) paid by ACC -- order over the freight threshold. Not billed.</div>`
+            ? `<div class="note">Shipping ($${o.shipment.shippingCost.toFixed(2)}) paid by ACC -- ${o.backorderOf ? "backorder" : "order over the freight threshold"}. Not billed.</div>`
             : ""
         }
       </div>`;
@@ -781,10 +781,9 @@ function OrderDrawer({ order, data, setData, onClose, onEdit }) {
                 {" "}-- Shipping cost: {fmt(order.shipment.shippingCost)}
                 {order.shipment.shippingCost > 0 && (
                   <span style={{ fontWeight: 600 }}>
-                    {billableFreight(order) > 0
-                      ? " (BILLED to customer -- under "
-                      : " (ACC pays -- order over "}
-                    {fmt(freightThreshold(order))})
+                    {order.backorderOf
+                      ? " (ACC pays -- backorder)"
+                      : `${billableFreight(order) > 0 ? " (BILLED to customer -- under " : " (ACC pays -- order over "}${fmt(freightThreshold(order))})`}
                   </span>
                 )}
               </span>

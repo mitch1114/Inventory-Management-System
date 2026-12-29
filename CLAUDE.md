@@ -88,7 +88,7 @@ M" in the strip, or picking a backorder short. The new one keeps the original
 order's date for priority. ShipStation auto-ship also splits short units off
 rather than dropping them. Backorders (shipped too) inherit the invoice discount/show
 flag up the `backorderOf` chain (`inheritBackorderDiscounts`; explicit 0% =
-none). Backorders go to ShipStation as `<PO>-<SO#>` (`src/lib/ssMatch.js`).
+none). ACC always pays freight on backorders (`freight.js`). Backorders go to ShipStation as `<PO>-<SO#>` (`src/lib/ssMatch.js`).
 
 ### Env vars (Vercel)
 VITE_SUPABASE_URL/_ANON_KEY (browser), SUPABASE_URL +
