@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { invoiceDiscountInfo } from "../lib/orderDiscount.js";
+import { invoiceDiscountInfo, setInvoiceDiscount } from "../lib/orderDiscount.js";
 import { uid, nowIso } from "../lib/utils";
 import { IS, BP, BS } from "./ui";
 
@@ -74,24 +74,23 @@ export function InvoiceDiscountEditor({ order, setData }) {
     const next = pct !== "" && !isNaN(+pct) ? Math.max(0, +pct) / 100 : undefined;
     const reason = note.trim() || (order.type === "preorder" ? "Prebook discount" : "Discount");
     const fmtPct = (v) => (v != null ? `${Math.round(v * 1000) / 10}%` : "(none)");
-    setData((dd) => ({
-      ...dd,
-      salesOrders: dd.salesOrders.map((o) =>
-        o.id === order.id
-          ? { ...o, invoiceDiscountPct: next, invoiceDiscountNote: next != null ? reason : undefined }
-          : o,
-      ),
-      auditLog: [
-        ...(dd.auditLog || []),
-        {
-          id: uid(),
-          ts: nowIso(),
-          type: "adjustment",
-          entity: order.orderNum,
-          description: `Invoice discount on ${order.orderNum} (${order.customer}): ${fmtPct(hasPct ? order.invoiceDiscountPct : undefined)} -> ${fmtPct(next)}${next != null ? ` ${reason}` : ""}`,
-        },
-      ],
-    }));
+    setData((dd) => {
+      const { salesOrders, updatedBackorders } = setInvoiceDiscount(dd.salesOrders, order.id, next, reason);
+      return {
+        ...dd,
+        salesOrders,
+        auditLog: [
+          ...(dd.auditLog || []),
+          {
+            id: uid(),
+            ts: nowIso(),
+            type: "adjustment",
+            entity: order.orderNum,
+            description: `Invoice discount on ${order.orderNum} (${order.customer}): ${fmtPct(hasPct ? order.invoiceDiscountPct : undefined)} -> ${fmtPct(next)}${next != null ? ` ${reason}` : ""}${updatedBackorders.length > 0 ? ` (also on backorder ${updatedBackorders.join(", ")})` : ""}`,
+          },
+        ],
+      };
+    });
     setEditing(false);
   };
 
@@ -141,7 +140,7 @@ export function InvoiceDiscountEditor({ order, setData }) {
           </button>
           <span style={{ fontSize: 11, color: "#92400E", flexBasis: "100%" }}>
             Blank = no discount{order.type === "preorder" ? " (pre-order stays flagged for review); 0 = confirmed none" : ""}. Applied on the
-            invoice and QBO export; line prices stay as is.
+            invoice and QBO export; line prices stay as is. Open backorders of this order get the same discount.
           </span>
         </div>
       )}

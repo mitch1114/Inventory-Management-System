@@ -2,6 +2,7 @@ import { useState, useMemo } from "react";
 import { LOCKING } from "../lib/constants";
 import { computeInventory } from "../lib/inventory";
 import { uid, fmt, fmtNum, nowIso, fmtDate } from "../lib/utils";
+import { setInvoiceDiscount } from "../lib/orderDiscount.js";
 import { releaseDateOf, PREORDER_RELEASE_DAYS } from "../lib/preorderRelease.js";
 import { Modal, Field, IS, SS, BP, BS, BD } from "./ui";
 
@@ -129,9 +130,16 @@ export default function OrderEditModal({ order, data, setData, onClose }) {
     const totalFilled = lines.reduce((s, l) => s + (l.qtyFilled != null ? l.qtyFilled : l.qty), 0);
     const totalBO = lines.reduce((s, l) => s + (l.qtyBackordered || 0), 0);
 
+    // Only write the discount when it was changed here; open backorders of this
+    // order follow the change
+    const discountEdited =
+      oldDiscount !== newDiscount || (newDiscount != null && (order.invoiceDiscountNote || "") !== discountNote);
+    const withDiscount = (orders) =>
+      discountEdited ? setInvoiceDiscount(orders, order.id, newDiscount, discountNote).salesOrders : orders;
+
     setData((d) => ({
       ...d,
-      salesOrders: d.salesOrders.map((o) =>
+      salesOrders: withDiscount(d.salesOrders).map((o) =>
         o.id === order.id
           ? {
               ...o,
@@ -140,8 +148,6 @@ export default function OrderEditModal({ order, data, setData, onClose }) {
               type: form.type,
               dealerPORef: form.dealerPORef,
               requestedShipDate: form.requestedShipDate,
-              invoiceDiscountPct: newDiscount,
-              invoiceDiscountNote: newDiscount != null ? discountNote : undefined,
               notes: form.notes,
               lines,
             }

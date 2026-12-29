@@ -1,7 +1,7 @@
 import { useState, useMemo } from "react";
 import { STAGES, STAGE_LABEL, STAGE_NEXT, STAGE_BTN, LOCKING, CHANNELS, MIDSTATES_BILL_TO } from "../lib/constants";
-import { computeInventory, advanceStage, resolveBackorders, preOrderCoverage } from "../lib/inventory";
-import { isHeldPreorder } from "../lib/preorderRelease.js";
+import { computeInventory, advanceStage, resolveBackorders, splitShortBackorder, preOrderCoverage } from "../lib/inventory";
+import { isHeldPreorder, backorderLabel } from "../lib/preorderRelease.js";
 import BackorderPolicyPicker from "./BackorderPolicyPicker";
 import { uid, fmt, fmtNum, fmtDate, nowIso, todayIso, toCSV, dlCSV } from "../lib/utils";
 import { isQboConnected, fetchInvoices, createInvoiceForOrder } from "../lib/qbo";
@@ -377,7 +377,11 @@ function OrderDrawer({ order, data, setData, onClose, onEdit }) {
 
   const doAdvance = (info) => {
     if (!nextStage) return;
-    setData((d) => advanceStage(d, order.id, nextStage, info || null));
+    setData((d) => {
+      const next = advanceStage(d, order.id, nextStage, info || null);
+      // A backorder picked short: what's missing becomes a new backorder now
+      return nextStage === "picked" ? splitShortBackorder(next, order.id) : next;
+    });
     runStageAutomation(nextStage);
   };
 
@@ -392,7 +396,8 @@ function OrderDrawer({ order, data, setData, onClose, onEdit }) {
             ? String(order.shipment.shippingCost)
             : "",
       });
-      setBoPolicy("kill");
+      // A backorder's remainder is still owed -- keep it unless told otherwise
+      setBoPolicy(order.backorderOf ? "split" : "kill");
       setShipModal(true);
     } else {
       doAdvance();
@@ -1525,7 +1530,7 @@ export default function SalesOrders({ data, setData }) {
                   <InvoiceDiscountTag order={o} />
                   {hasBO && <Badge status="backordered" label="BO" />}
                   {o.backorderOf && (
-                    <Badge status="backordered" label={`BO of ${o.backorderOf}`} />
+                    <Badge status="backordered" label={backorderLabel(o)} />
                   )}
                 </div>
               </TD>

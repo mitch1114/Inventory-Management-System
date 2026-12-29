@@ -22,6 +22,18 @@ export const isHeldPreorder = (o) =>
 export const isHeldBackorder = (o) =>
   o.fulfillmentStage === "confirmed" && !!o.backorderOf && !o.backorderReadyAt;
 
+// How many times this order's units have been carried over (0 = not a backorder,
+// 1 = first backorder, 2 = a backorder of a backorder ...)
+export const backorderLevel = (o) => (o.backorderOf ? o.backorderLevel || 1 : 0);
+
+// "BO of SO-0113" / "2nd BO of SO-0116"
+export function backorderLabel(o) {
+  const n = backorderLevel(o);
+  if (n === 0) return "";
+  const ord = n === 2 ? "2nd " : n === 3 ? "3rd " : n > 3 ? `${n}th ` : "";
+  return `${ord}BO of ${o.backorderOf}`;
+}
+
 // Allocation priority date: a backorder keeps its original order's date
 export const priorityDate = (o) => o.backorderOfDate || o.date || "";
 
@@ -262,17 +274,90 @@ export function markReadyBackorders(data, { now, makeId }) {
   };
 }
 
+const hasDiscount = (o) => o.invoiceDiscountPct != null && o.invoiceDiscountPct !== "";
+
+/**
+ * Open backorders are billed under the original order's program: one with no
+ * invoice discount recorded takes the discount (and show-order flag) of the
+ * nearest order up its backorder chain that has one. A discount already on the
+ * backorder -- including an explicit 0% -- is never overwritten, and shipped
+ * backorders are left alone (they may already be invoiced).
+ * Pure -- returns { data, inherited: [{ orderNum, from }] }.
+ */
+export function inheritBackorderDiscounts(data, { now, makeId }) {
+  const needs = (o) =>
+    o.backorderOf && LOCKING.has(o.fulfillmentStage) && (!hasDiscount(o) || !o.showOrder);
+  if (!(data.salesOrders || []).some(needs)) return { data, inherited: [] };
+  const byNum = Object.fromEntries(data.salesOrders.map((o) => [o.orderNum, o]));
+  const findUp = (o, test) => {
+    const seen = new Set([o.orderNum]);
+    let cur = byNum[o.backorderOf];
+    while (cur && !seen.has(cur.orderNum)) {
+      if (test(cur)) return cur;
+      seen.add(cur.orderNum);
+      cur = byNum[cur.backorderOf];
+    }
+    return null;
+  };
+  const inherited = [];
+  const salesOrders = data.salesOrders.map((o) => {
+    if (!needs(o)) return o;
+    const patch = {};
+    const notes = [];
+    let from = null;
+    if (!hasDiscount(o)) {
+      const src = findUp(o, hasDiscount);
+      if (src) {
+        from = src.orderNum;
+        patch.invoiceDiscountPct = src.invoiceDiscountPct;
+        if (src.invoiceDiscountNote) patch.invoiceDiscountNote = src.invoiceDiscountNote;
+        notes.push(`${Math.round(src.invoiceDiscountPct * 1000) / 10}% ${src.invoiceDiscountNote || "invoice discount"}`);
+      }
+    }
+    if (!o.showOrder) {
+      const src = findUp(o, (x) => !!x.showOrder);
+      if (src) {
+        from = from || src.orderNum;
+        patch.showOrder = src.showOrder;
+        notes.push("show-order pricing flag");
+      }
+    }
+    if (!from) return o;
+    inherited.push({ orderNum: o.orderNum, customer: o.customer, from, what: notes.join(" + ") });
+    return { ...o, ...patch };
+  });
+  if (inherited.length === 0) return { data, inherited };
+  return {
+    data: {
+      ...data,
+      salesOrders,
+      auditLog: [
+        ...(data.auditLog || []),
+        ...inherited.map((i) => ({
+          id: makeId(),
+          ts: now,
+          type: "adjustment",
+          entity: i.orderNum,
+          description: `Backorder ${i.orderNum} (${i.customer}) carries the ${i.what} from ${i.from}`,
+        })),
+      ],
+    },
+    inherited,
+  };
+}
+
 /**
  * The automatic order pass run by the app and the cron: fill current orders
  * (and backorders) from shelf stock first, release pre-orders that are due
- * (they take the reserved stock that's left), then move complete backorders
- * into the pick queue.
+ * (they take the reserved stock that's left), carry invoice discounts down to
+ * open backorders, then move complete backorders into the pick queue.
  * Returns { data, filled, released, readyBackorders }; `data` is the same
  * object that was passed in when nothing changed.
  */
 export function runOrderAutomation(data, opts) {
   const f = fillBackordersFromStock(data, opts);
   const r = releaseDuePreorders(f.data, opts);
-  const b = markReadyBackorders(r.data, opts);
+  const i = inheritBackorderDiscounts(r.data, opts); // before b: its emails state the discount
+  const b = markReadyBackorders(i.data, opts);
   return { data: b.data, filled: f.filled, released: r.released, readyBackorders: b.ready };
 }
