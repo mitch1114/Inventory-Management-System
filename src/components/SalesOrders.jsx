@@ -18,6 +18,13 @@ import { Badge, Modal, Field, Table, TR, TD, IS, SS, BP, BS, BD, BAq, BG } from 
 import DealerPOImport from "./DealerPOImport";
 import OrderEditModal from "./OrderEditModal";
 
+// Ship date shown in the orders list: the actual date once shipped, otherwise
+// the date the customer asked for. "" when there is neither.
+const listShipDate = (o) => {
+  const actual = (o.shipment && o.shipment.shipDate) || "";
+  return (o.fulfillmentStage === "shipped" ? actual : o.requestedShipDate || actual).slice(0, 10);
+};
+
 // Display label for a sales channel value (falls back to the raw value)
 const channelLabel = (v) => {
   const c = CHANNELS.find((ch) => ch.value === v);
@@ -1237,6 +1244,10 @@ export default function SalesOrders({ data, setData }) {
     setInvoiceCandidates(null);
   };
 
+  // Ship date sort: newest first -> oldest first -> back to order number
+  const [shipSort, setShipSort] = useState(null);
+  const cycleShipSort = () => setShipSort((s) => (s === null ? "desc" : s === "desc" ? "asc" : null));
+
   // Filtered + sorted orders
   const filtered = useMemo(() => {
     const q = search.toLowerCase();
@@ -1258,6 +1269,16 @@ export default function SalesOrders({ data, setData }) {
         );
       })
       .sort((a, b) => {
+        // Ship date column sort; orders without a ship date always go last
+        if (shipSort) {
+          const sa = listShipDate(a);
+          const sb = listShipDate(b);
+          if (sa !== sb) {
+            if (!sa) return 1;
+            if (!sb) return -1;
+            return shipSort === "desc" ? sb.localeCompare(sa) : sa.localeCompare(sb);
+          }
+        }
         // Newest order number first (SO-#### descending); non-standard
         // numbers sort after, by date.
         const n = (o) => {
@@ -1267,7 +1288,7 @@ export default function SalesOrders({ data, setData }) {
         const diff = n(b) - n(a);
         return diff !== 0 ? diff : (b.date || "").localeCompare(a.date || "");
       });
-  }, [data.salesOrders, search, stageFilter, hidePre]);
+  }, [data.salesOrders, search, stageFilter, hidePre, shipSort]);
 
   // Stage counts for filter tabs
   const stageCounts = useMemo(() => {
@@ -1427,7 +1448,17 @@ export default function SalesOrders({ data, setData }) {
 
       {/* Orders table */}
       <Table
-        headers={["Order #", "PO #", "Customer", "Date", "Stage", "Invoice", "Type", "Lines", "Value", "Notes"]}
+        headers={["Order #", "PO #", "Customer", "Date", {
+          label: "Ship Date",
+          dir: shipSort,
+          onSort: cycleShipSort,
+          title:
+            shipSort === "desc"
+              ? "Newest first. Click for oldest first"
+              : shipSort === "asc"
+                ? "Oldest first. Click to go back to order number"
+                : "Sort by ship date, newest first",
+        }, "Stage", "Invoice", "Type", "Lines", "Value", "Notes"]}
         empty={filtered.length === 0 ? "No sales orders match your filters." : null}
       >
         {filtered.map((o, i) => {
@@ -1452,7 +1483,7 @@ export default function SalesOrders({ data, setData }) {
               i={i}
               hl={selected && selected.id === o.id}
             >
-              <TD mono accent="#6D28D9">
+              <TD mono accent="#6D28D9" s={{ whiteSpace: "nowrap" }}>
                 <span
                   style={{ cursor: "pointer", textDecoration: "underline" }}
                   onClick={() => setSelected(o)}
@@ -1470,6 +1501,12 @@ export default function SalesOrders({ data, setData }) {
                 </span>
               </TD>
               <TD>{fmtDate(o.date)}</TD>
+              <TD s={{ whiteSpace: "nowrap" }}>
+                {listShipDate(o) ? fmtDate(listShipDate(o)) : <span style={{ color: "#CBD5E1" }}>--</span>}
+                {listShipDate(o) && o.fulfillmentStage !== "shipped" && (
+                  <div style={{ fontSize: 10, color: "#94A3B8" }}>{o.requestedShipDate ? "requested" : "planned"}</div>
+                )}
+              </TD>
               <TD>
                 <Badge
                   status={o.fulfillmentStage}
@@ -1568,7 +1605,7 @@ export default function SalesOrders({ data, setData }) {
                   style={{
                     fontSize: 12,
                     color: "#94A3B8",
-                    maxWidth: 140,
+                    maxWidth: 90,
                     overflow: "hidden",
                     textOverflow: "ellipsis",
                     whiteSpace: "nowrap",
