@@ -1244,9 +1244,25 @@ export default function SalesOrders({ data, setData }) {
     setInvoiceCandidates(null);
   };
 
-  // Ship date sort: newest first -> oldest first -> back to order number
-  const [shipSort, setShipSort] = useState(null);
-  const cycleShipSort = () => setShipSort((s) => (s === null ? "desc" : s === "desc" ? "asc" : null));
+  // List sort: the active column shows a solid arrow, the other a grey "↕"
+  // Until a header is clicked, the Shipped tab lists the latest shipments first
+  // and every other tab goes by order number.
+  const [pickedSort, setSort] = useState(null);
+  const sort = useMemo(
+    () => pickedSort || { key: stageFilter === "shipped" ? "ship" : "num", dir: "desc" },
+    [pickedSort, stageFilter],
+  );
+  const sortHeader = (label, key) => ({
+    label,
+    dir: sort.key === key ? sort.dir : null,
+    onSort: () => setSort({ key, dir: sort.key === key && sort.dir === "desc" ? "asc" : "desc" }),
+    title:
+      sort.key !== key
+        ? `Sort by ${label.toLowerCase()}, newest first`
+        : sort.dir === "desc"
+          ? "Newest first. Click for oldest first"
+          : "Oldest first. Click for newest first",
+  });
 
   // Filtered + sorted orders
   const filtered = useMemo(() => {
@@ -1270,13 +1286,13 @@ export default function SalesOrders({ data, setData }) {
       })
       .sort((a, b) => {
         // Ship date column sort; orders without a ship date always go last
-        if (shipSort) {
+        if (sort.key === "ship") {
           const sa = listShipDate(a);
           const sb = listShipDate(b);
           if (sa !== sb) {
             if (!sa) return 1;
             if (!sb) return -1;
-            return shipSort === "desc" ? sb.localeCompare(sa) : sa.localeCompare(sb);
+            return sort.dir === "desc" ? sb.localeCompare(sa) : sa.localeCompare(sb);
           }
         }
         // Newest order number first (SO-#### descending); non-standard
@@ -1285,10 +1301,10 @@ export default function SalesOrders({ data, setData }) {
           const m = /^SO-(\d+)$/.exec(o.orderNum || "");
           return m ? Number(m[1]) : -1;
         };
-        const diff = n(b) - n(a);
-        return diff !== 0 ? diff : (b.date || "").localeCompare(a.date || "");
+        const diff = n(b) - n(a) || (b.date || "").localeCompare(a.date || "");
+        return sort.key === "num" && sort.dir === "asc" ? -diff : diff;
       });
-  }, [data.salesOrders, search, stageFilter, hidePre, shipSort]);
+  }, [data.salesOrders, search, stageFilter, hidePre, sort]);
 
   // Stage counts for filter tabs
   const stageCounts = useMemo(() => {
@@ -1448,17 +1464,10 @@ export default function SalesOrders({ data, setData }) {
 
       {/* Orders table */}
       <Table
-        headers={["Order #", "PO #", "Customer", "Date", {
-          label: "Ship Date",
-          dir: shipSort,
-          onSort: cycleShipSort,
-          title:
-            shipSort === "desc"
-              ? "Newest first. Click for oldest first"
-              : shipSort === "asc"
-                ? "Oldest first. Click to go back to order number"
-                : "Sort by ship date, newest first",
-        }, "Stage", "Invoice", "Type", "Lines", "Value", "Notes"]}
+        headers={[
+          sortHeader("Order #", "num"), "PO #", "Customer", "Date", sortHeader("Ship Date", "ship"),
+          "Stage", "Invoice", "Type", "Lines", "Value", "Notes",
+        ]}
         empty={filtered.length === 0 ? "No sales orders match your filters." : null}
       >
         {filtered.map((o, i) => {
