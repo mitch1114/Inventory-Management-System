@@ -239,7 +239,7 @@ export function Table({ headers, children, empty }) {
                     title={h.title}
                     style={{ background: "none", border: "none", padding: 0, font: "inherit", letterSpacing: "inherit", textTransform: "inherit", color: h.dir ? "#6D28D9" : "inherit", cursor: "pointer", whiteSpace: "nowrap" }}
                   >
-                    {h.label} <span style={{ fontSize: 11 }}>{h.dir === "asc" ? "▲" : h.dir === "desc" ? "▼" : "▾"}</span>
+                    {h.label} <span style={{ fontSize: 11 }}>{h.dir === "asc" ? "▲" : h.dir === "desc" ? "▼" : "↕"}</span>
                   </button>
                 ) : (
                   h
