@@ -202,6 +202,8 @@ export function Field({ label, children, hint }) {
 }
 
 // --- Table --------------------------------------------------------------------
+// A header is a string, or { label, dir, onSort } for a sortable column
+// (dir: "desc" | "asc" | null when the table isn't sorted by it).
 export function Table({ headers, children, empty }) {
   return (
     <div
@@ -209,7 +211,7 @@ export function Table({ headers, children, empty }) {
         background: "#FFFFFF",
         border: "1px solid #E2E8F0",
         borderRadius: 12,
-        overflow: "hidden",
+        overflowX: "auto", // narrow screens scroll instead of cutting columns off
       }}
     >
       <table style={{ width: "100%", borderCollapse: "collapse" }}>
@@ -217,7 +219,8 @@ export function Table({ headers, children, empty }) {
           <tr style={{ background: "#F8FAFC" }}>
             {headers.map((h) => (
               <th
-                key={h}
+                key={h.label || h}
+                aria-sort={h.onSort ? (h.dir === "desc" ? "descending" : h.dir === "asc" ? "ascending" : "none") : undefined}
                 style={{
                   padding: "11px 14px",
                   textAlign: "left",
@@ -230,7 +233,17 @@ export function Table({ headers, children, empty }) {
                   whiteSpace: "nowrap",
                 }}
               >
-                {h}
+                {h.onSort ? (
+                  <button
+                    onClick={h.onSort}
+                    title={h.title}
+                    style={{ background: "none", border: "none", padding: 0, font: "inherit", letterSpacing: "inherit", textTransform: "inherit", color: h.dir ? "#6D28D9" : "inherit", cursor: "pointer", whiteSpace: "nowrap" }}
+                  >
+                    {h.label} <span style={{ fontSize: 11 }}>{h.dir === "asc" ? "▲" : h.dir === "desc" ? "▼" : "▾"}</span>
+                  </button>
+                ) : (
+                  h
+                )}
               </th>
             ))}
           </tr>
